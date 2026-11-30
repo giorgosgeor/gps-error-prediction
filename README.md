@@ -4,9 +4,8 @@ A GPS that never moves still reports a position that wanders by a few metres.
 Because the board is stationary, its true position is the long-run average, so
 every reading's distance from that average is a measured error, with no manual
 labelling. This project logs that error with a **LilyGO T-Beam Supreme**
-(ESP32-S3, L76K GPS), then uses machine learning,
-FFT and ARIMA to explain and predict it. A small neural network, compacted to
-8-bit integers, runs live on the board itself.
+(ESP32-S3, L76K GPS), then uses FFT and machine learning to explain and predict
+it. Two small neural networks, compacted to 8-bit integers, run live on the board.
 
 Everything is Python: **MicroPython** on the board, normal Python on the laptop.
 Pin numbers and setup steps follow the course slides (*LILYGO T-Beam SUPREME -
@@ -21,14 +20,20 @@ board/              MicroPython files that go onto the board
   sensors.py          optional sensor drivers (switched off in config.py)
   storage.py          saves the data on the board itself (no laptop needed)
   screen.py           status page on the board's OLED screen
-  tinynet.py          runs the compacted network from model.json
+  tinynet.py          runs the compacted networks (model.json, model_hist.json)
+  forecast.py         the board's own 2-hour average position, for the history network
 tools/              Python for the laptop
   logger.py           saves the board's output to data/*.csv
   quick_check.py      checks the data and makes the first figure
-  train.py            80/20 split, ML, FFT, ARIMA; exports model.json
-  synthetic_check.py  planted-error sanity check (synthetic data, clearly labelled)
+  train.py            80/20 split, ML, FFT; exports model.json and model_hist.json
+  window_sweep.py     how long the board must stand still: history network with 5 min ... 6 h averages
+  test_new_spot.py    final test: the history network at a new spot, without retraining
+  move_alarm.py       "someone moved me!": a move alarm, tested with FAKE moves added to the recording
+  timelapse.py        video of the wander (the whole recording in 12 s) for the slides; needs ffmpeg
 data/               gps_recording.csv: the 71-hour recording (location hidden)
-results/            created by train.py: model.json, results.png, summary.md
+results/            created by train.py: model.json, model_hist.json, results.png, history.png, summary.md
+                    window_sweep.py adds window_sweep.png/.md; test_new_spot.py fills results/new_spot/;
+                    move_alarm.py adds move_alarm.png/.md; timelapse.py adds timelapse.mp4
 ```
 
 ```
@@ -36,7 +41,7 @@ results/            created by train.py: model.json, results.png, summary.md
  GPS -->             main.py --> /data on the board ==copy==> data/*.csv
                         |  (or live over USB with logger.py)        |
                      OLED status                                train.py
-        +------------- model.json  <--------------------------------+
+        +------- model.json + model_hist.json  <--------------------+
    tinynet.py predicts the GPS error live (pred_err_m column)
 ```
 
@@ -105,7 +110,9 @@ HDOP 1.02           <- plus "~2.3m" once model.json is on the board
 34 in view          <- satellites the receiver can see
 SNR 25 dB-Hz        <- average signal strength of the satellites
 saved 1234          <- rows saved since it was last powered on
-free 5.4d           <- days of room left on the board
+2h avg ~1.8m        <- history network, after ~2 h standing still
+                       (before that: "2h avg 37/96 min", minutes collected; without
+                       model_hist.json: "free 5.4d", days of room left)
 up 3h12m
 21:29:51 UTC
 ```
@@ -175,7 +182,9 @@ It reads every `data/gps_*.csv` and writes to `results/`:
 | output | what it is |
 |---|---|
 | `model.json` | the compacted network for the board (about 2 KB) |
-| `results.png` | six performance figures for the report |
+| `model_hist.json` | the history network for the board (about 3 KB) |
+| `history.png` | the history network: predicted vs actual, and over time |
+| `results.png` | six figures: network vs reality, predictors, predicted vs actual, FFT, daily repeat, history network |
 | `summary.md` | the result tables, ready to paste into the report |
 | `metrics.json` | the same numbers for code |
 
@@ -196,16 +205,19 @@ What it does:
 4. **Day-to-day shift**: GPS satellites repeat their positions every *sidereal*
    day (23 h 56 min), so the error pattern should repeat about 3.9 minutes
    earlier each day. Needs at least 2 days of data.
-5. **ARIMA**: forecasts the east/north error 1, 5, 15 and 30 minutes ahead and
-   compares with "same as last minute", "no correction", and "same time
-   yesterday (sidereal)".
+5. **History network**: for a board that stands still. Besides the live numbers it
+   gets, per minute, where the GPS puts the board now and in the last 3 minutes
+   compared with the board's own 2-hour average position (`--hist-window`). The
+   features come from `board/forecast.py`, the same code the board runs, so laptop
+   and board compute identical inputs. Compared with "always the average" and
+   "distance from the 2-hour average".
 
 Sections that need more data say so and are skipped.
 
 ## 5. Run the network on the board
 
-1. Open Thonny, click **Stop**, and upload `results/model.json` to the board (same
-   way as before, to `/`).
+1. Open Thonny, click **Stop**, and upload `results/model.json` and
+   `results/model_hist.json` to the board (same way as before, to `/`).
 2. Reset the board. It now prints something like
    `# Model: model.json loaded - 13 inputs, 369 parameters (weights as int8)`
    and every CSV row gets a `pred_err_m` value: the network's live estimate of
@@ -213,8 +225,39 @@ Sections that need more data say so and are skipped.
    the training data, so unfamiliar conditions (a fresh fix with few satellites,
    much stronger signals outdoors) can't push the estimate to extremes. It appears
    only while the GPS has a fix.
-3. Close Thonny and start `logger.py` again. Its status line shows the live
+3. The history network needs the board to stand still: after about 2 hours (96 of
+   the last 120 minutes with a fix) line 6 of the screen changes from
+   `2h avg 37/96 min` to `2h avg ~1.8m`, re-estimated every minute. Unplugging the
+   board starts the count again, and so does a substantial move that the GPS confirms:
+   each minute at least 15 m from the board's average, 2 minutes in a row
+   (`MOVE_RESTART_M`, `MOVE_RESTART_MIN` in `config.py`). In 3 days no minute strayed more
+   than 11.9 m by wander alone; with fake moves added, 8 m never restarted it, 15 m did
+   within about 6 minutes and 20 m or more within 2. Bumps and nudges never restart it.
+4. Close Thonny and start `logger.py` again. Its status line shows the live
    prediction, and the CSV lets you compare predictions with the real error.
+
+## 6. Final test: a new spot, without retraining
+
+The history network only uses where the GPS puts the board compared with the board's own
+average, so it should work at a spot it was never trained on. To check:
+
+1. Move the board to a different spot (another window or a balcony, a different view of the
+   sky), with `model.json` and `model_hist.json` on it, and leave it untouched for 12 h or more
+   (24 h covers a full day; 40 h or more also repeats the day-to-day check). Note the time.
+2. Copy the board's `data/gps_YYYYMMDD.csv` files into `data/` as usual.
+3. Run, with the time (UTC) the board was in place:
+
+```
+python tools/test_new_spot.py data/gps_20261130.csv data/gps_20261201.csv --start 2026-11-30T11:05 --spot "north window"
+```
+
+Nothing is retrained: the saved rows are replayed through the board's own `forecast.py` and
+`tinynet.py`, so the estimates are the ones the board showed on its screen (on the window
+recording this replay gives exactly train.py's numbers). The true position is the average of
+all fixes at the new spot. It writes `results/new_spot/summary.md` (the table and the text for
+the report), `metrics.json` and `new_spot.png`. If the files also hold rows from before the
+move, it warns where the position jumped. Each restart of the board starts the 2-hour count again,
+and the replay does the same.
 
 ## Results (71-hour recording, 26-29 November 2026)
 
@@ -222,17 +265,32 @@ The board sat untouched at an indoor window for 71.1 h (25,607 rows, 99.9% with 
 Full numbers: `results/summary.md` and `results/metrics.json`; figure: `results/results.png`.
 
 - **Wander:** half the fixes within 2.0 m of the true position (CEP50), 95% within 5.3 m.
+  Added up fix by fix (every 10 s), the GPS says the board "walked" 16.2 km in 71 h without
+  moving (its own speed reading: median 0.23 km/h). Video: `results/timelapse.mp4`.
 - **Network (on the board):** test R² = 0.01, MAE 1.16 m, no better than HDOP alone
-  (R² = 0.02). At one spot the receiver used 12 satellites almost all the time and HDOP
-  stayed near 1.0, so these totals carry almost no information about the error.
+  (R² = 0.02). At one spot these totals barely change: the GPS reported 12 satellites in use
+  in 99% of rows (12 is the most the NMEA GGA sentence can show, while a median of 22 had a
+  signal) and HDOP stayed near 1.0, so they carry almost no information about the error.
   Seven network sizes (`results/size_sweep.md`) all land near R² = 0.
 - **Daily repeat:** the error matches the next day's best at a shift of -4.07 min
   (correlation 0.23 vs 0.11 at exactly 24 h): the GPS satellites' daily repeat.
-- **ARIMA(3,0,0):** forecasts the error 1 min ahead 32% better than no correction and
-  9% better than the last minute's error, and beats every baseline up to 15 min.
-- **Synthetic sanity check** (`tools/synthetic_check.py`, `results/synthetic/`): with the
-  real inputs and a *planted, made-up* error that depends on them, the same int8 network
-  reaches R² = 0.69 of a possible 0.70. The method works; the real inputs lack the signal.
+- **History network (board standing still, 2-hour average as input):** test R² = 0.63,
+  MAE 0.71 m per minute (853 test minutes), against R² 0.00 for always guessing the
+  average and 0.65 for simply taking the distance from the 2-hour average. Knowing its
+  own recent average is what makes the error predictable; the network matches that
+  simple rule rather than beating it.
+- **How long it must stand still** (`results/window_sweep.md`): with a 5-minute average the
+  history network scores R² = 0.17, with 30 min 0.41, 1 h 0.55, 2 h 0.63, 6 h 0.71. The error
+  drifts slowly, so short averages drift with it: averaging 5 minutes only brings it from
+  2.8 m to 2.1 m (RMS), and it takes about 2 hours to reach 1 m. With short averages the
+  network clearly beats the plain distance (0.17 vs -0.10 at 5 min); from about 1 hour on,
+  the plain distance is as good.
+- **"Someone moved me!"** (`results/move_alarm.md`, synthetic test): the recording has no real
+  moves, so fake ones were added to its test period (300 per size, random direction). An alarm
+  on the board's own number - the distance of each minute from its 2-hour average - with a
+  threshold set on the training period: going off after 1 minute above 12.5 m it catches 90% of
+  moves from 13 m; after 10 minutes above 4.2 m, 90% of moves from 7 m. No false alarms in the
+  3 days. GPS wander comes and goes within minutes, a real move stays.
 
 **About the data file:** `data/gps_recording.csv` is the recording with every position
 shifted by one constant, so the average sits at 35.000 N, 33.000 E. This hides where the
@@ -243,17 +301,18 @@ with `python tools/train.py data/gps_recording.csv`.
 
 There was no board available while writing this, so the code was tested in a
 simulator: the MicroPython files ran unmodified under normal Python against a
-model of the T-Beam Supreme. It had a fake GPS stream (including corrupted
+model of the T-Beam Supreme. It had a simulated GPS stream (including corrupted
 sentences, outages and other baud rates) that only talks once the power chip
-has switched its rail on, plus a fake AXP2101 power chip. It also covered
+has switched its rail on, plus a simulated AXP2101 power chip. It also covered
 swapped GPS pins and a missing power chip. On-board saving was tested across a
 restart: the board went on adding to the same file with no second header, and
 `quick_check.py` read the copied files. The real board then recorded for 71 h.
 
 - The network on the simulated board gave the same predictions as the laptop to
   within 0.024 m on 1,721 rows.
-- `train.py` was run on 5 days of synthetic data with a built-in sidereal
-  pattern, and found it (shift of -4.2 min vs the true -3.9 min).
+- `test_new_spot.py` replays rows through the board's own `forecast.py` and `tinynet.py`. On the
+  window recording it reproduces train.py's history-network results exactly (853 test minutes,
+  MAE 0.71 m, R² 0.63; identical prediction for every minute).
 
 On real hardware, if anything looks wrong on the first boot, the `#` lines in
 Thonny's shell say what was found.
@@ -280,8 +339,8 @@ Files from `logger.py` have all the columns below, one row per second. Files the
 board saves itself (`data/gps_YYYYMMDD.csv`) have a smaller set, one row every 10 s:
 `gps_utc, fix_q, lat, lon, alt_m, speed_kmh, sats_used, sats_view, sats_tracked,
 snr_mean, n_strong, hdop, pdop, vdop, temp_c, press_pa, hum_pct, acc_std_mg, moved,
-session, pred_err_m`. The weather and motion columns stay empty (those sensors are
-switched off). The published `data/gps_recording.csv` keeps only the GPS columns.
+session, pred_err_m`. The columns from `temp_c` to `moved` stay empty: this project
+doesn't use them. The published `data/gps_recording.csv` keeps only the GPS columns.
 
 | column | meaning |
 |---|---|
@@ -301,7 +360,7 @@ switched off). The published `data/gps_recording.csv` keeps only the GPS columns
 | `n_strong` | satellites with signal strength 35 dB-Hz or more |
 | `hdop`, `pdop`, `vdop` | dilution of precision: how well spread the satellites are (lower = better) |
 | `temp_c`, `press_pa`, `hum_pct` | weather-sensor columns, kept for compatibility; empty (switched off) |
-| `acc_g`, `acc_std_mg`, `gyro_max_dps`, `tilt_deg`, `moved` | motion-sensor columns, kept for compatibility; empty (the sensor is switched off) |
+| `acc_g`, `acc_std_mg`, `gyro_max_dps`, `tilt_deg`, `moved` | unused columns, kept for compatibility; always empty |
 | `session` | resting-position number; always 0 here |
 | `nmea_ok`, `nmea_bad` | GPS sentences received correctly / corrupted this second |
 | `pred_err_m` | the on-board network's estimate of the current error (empty without model.json) |

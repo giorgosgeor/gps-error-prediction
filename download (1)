@@ -1,0 +1,13 @@
+# Raw NMEA files are large (about 50 MB a day): keep them on your laptop.
+data/*.nmea
+# Raw board files contain your real location: commit only the shifted gps_recording.csv.
+data/gps_2*.csv
+data/gps_nodate.csv
+__pycache__/
+*.pyc
+.DS_Store
+# extra copies the scripts make for slides and the report
+results/*_last_frame.png
+results/timelapse_slide.mp4
+results/move_alarm_example.png
+results/move_alarm_report.png

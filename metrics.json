@@ -1,0 +1,133 @@
+{
+  "data": {
+    "files": [
+      "gps_recording.csv"
+    ],
+    "rows": 25607,
+    "usable_rows": 25593,
+    "hours": 71.11,
+    "train_rows": 20474,
+    "test_rows": 5119,
+    "train_end_utc": "2026-11-28T23:53:00+00:00"
+  },
+  "ml": {
+    "inputs": [
+      "sats_used",
+      "sats_view",
+      "sats_tracked",
+      "snr_mean",
+      "n_strong",
+      "hdop",
+      "pdop",
+      "vdop",
+      "speed_kmh",
+      "hour_sin",
+      "hour_cos",
+      "sid_sin",
+      "sid_cos"
+    ],
+    "board_network": "with all inputs",
+    "layers": [
+      13,
+      16,
+      8,
+      1
+    ],
+    "weights": 344,
+    "biases": 25,
+    "param_bytes_int8": 444,
+    "model_json_kb": 2.14,
+    "test": {
+      "Always the training average": {
+        "MAE_m": 1.1582081137576883,
+        "RMSE_m": 1.566874457142376,
+        "R2": -0.002919657134694109
+      },
+      "Linear on HDOP only": {
+        "MAE_m": 1.1460924034599604,
+        "RMSE_m": 1.5511086231469267,
+        "R2": 0.01716148663284267
+      },
+      "Linear on all inputs": {
+        "MAE_m": 1.2189865318376805,
+        "RMSE_m": 1.5878847238720617,
+        "R2": -0.02999634388647121
+      },
+      "Network, all inputs (float)": {
+        "MAE_m": 1.1629236260654323,
+        "RMSE_m": 1.5560990301206397,
+        "R2": 0.01082710851572355
+      },
+      "Network (int8, on the board)": {
+        "MAE_m": 1.1617449820599957,
+        "RMSE_m": 1.5560079163827334,
+        "R2": 0.010942942533018418
+      }
+    }
+  },
+  "fft": {
+    "top_periods_h": [
+      3.95,
+      14.23,
+      1.15
+    ]
+  },
+  "day_shift": {
+    "best_shift_min": -4.07,
+    "corr_at_best": 0.232,
+    "corr_at_24h": 0.105,
+    "sidereal_expected_min": -3.93
+  },
+  "history": {
+    "window_min": 120,
+    "inputs": [
+      "cur_e",
+      "cur_n",
+      "cur_d",
+      "e1",
+      "n1",
+      "d1",
+      "e2",
+      "n2",
+      "d2",
+      "e3",
+      "n3",
+      "d3",
+      "hdop",
+      "snr_mean",
+      "n_strong",
+      "sats_view",
+      "hour_sin",
+      "hour_cos",
+      "sid_sin",
+      "sid_cos"
+    ],
+    "minutes": {
+      "train": 2903,
+      "validation": 415,
+      "test": 853
+    },
+    "test": {
+      "Always the training average": {
+        "MAE_m": 1.0648969048836614,
+        "RMSE_m": 1.4330985574391166,
+        "R2": -0.004945189738586597
+      },
+      "Distance from the 120-min average": {
+        "MAE_m": 0.7277070093302471,
+        "RMSE_m": 0.8476665073985136,
+        "R2": 0.6484069305212671
+      },
+      "History network (float)": {
+        "MAE_m": 0.7118660654059725,
+        "RMSE_m": 0.8706567350259911,
+        "R2": 0.629076639439544
+      },
+      "History network (int8, on the board)": {
+        "MAE_m": 0.7100126008316197,
+        "RMSE_m": 0.8685506233277062,
+        "R2": 0.6308689902751313
+      }
+    }
+  }
+}
