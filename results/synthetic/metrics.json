@@ -1,0 +1,120 @@
+{
+  "data": {
+    "files": [
+      "synthetic_planted.csv"
+    ],
+    "rows": 25607,
+    "usable_rows": 25593,
+    "hours": 71.11,
+    "train_rows": 20474,
+    "test_rows": 5119,
+    "train_end_utc": "2026-11-28T23:53:00+00:00"
+  },
+  "ml": {
+    "inputs": [
+      "sats_used",
+      "sats_view",
+      "sats_tracked",
+      "snr_mean",
+      "n_strong",
+      "hdop",
+      "pdop",
+      "vdop",
+      "speed_kmh",
+      "hour_sin",
+      "hour_cos",
+      "sid_sin",
+      "sid_cos"
+    ],
+    "board_network": "with all inputs",
+    "layers": [
+      13,
+      16,
+      8,
+      1
+    ],
+    "weights": 344,
+    "biases": 25,
+    "param_bytes_int8": 444,
+    "model_json_kb": 2.12,
+    "test": {
+      "Always the training average": {
+        "MAE_m": 0.5016989141485186,
+        "RMSE_m": 0.6262766826130285,
+        "R2": -0.0019682513477219388
+      },
+      "Linear on HDOP only": {
+        "MAE_m": 0.49800573559957256,
+        "RMSE_m": 0.6207912804796993,
+        "R2": 0.015506864729259107
+      },
+      "Linear on all inputs": {
+        "MAE_m": 0.27793300475472726,
+        "RMSE_m": 0.3512842678308264,
+        "R2": 0.6847617727285373
+      },
+      "Network, all inputs (float)": {
+        "MAE_m": 0.27647247643156164,
+        "RMSE_m": 0.3489126687206782,
+        "R2": 0.6890038928375783
+      },
+      "Network (int8, on the board)": {
+        "MAE_m": 0.2765637660464309,
+        "RMSE_m": 0.3490496553521071,
+        "R2": 0.6887596444856228
+      }
+    }
+  },
+  "fft": {
+    "top_periods_h": [
+      3.09,
+      0.19,
+      0.26
+    ]
+  },
+  "day_shift": {
+    "best_shift_min": -3.0,
+    "corr_at_best": 0.018,
+    "corr_at_24h": 0.002,
+    "sidereal_expected_min": -3.93
+  },
+  "arima": {
+    "order": [
+      6,
+      0,
+      0
+    ],
+    "horizons_min": [
+      1,
+      5,
+      15,
+      30
+    ],
+    "mean_error_m": {
+      "ARIMA(6,0,0)": [
+        0.565,
+        0.565,
+        0.565,
+        0.562
+      ],
+      "Persistence (last minute)": [
+        0.801,
+        0.804,
+        0.817,
+        0.796
+      ],
+      "No correction (offset 0)": [
+        0.565,
+        0.565,
+        0.565,
+        0.562
+      ],
+      "Same time yesterday (sidereal)": [
+        0.832,
+        0.833,
+        0.835,
+        0.835
+      ]
+    }
+  }
+}
