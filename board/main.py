@@ -154,6 +154,27 @@ class Logger:
                 % C.MODEL_FILE)
         except Exception as e:
             out("# Model: could not load %s (%s) - logging only" % (C.MODEL_FILE, e))
+        self.hnet = None
+        self.hist = None
+        self.hpred = None
+        self.hpred_min = None
+        try:
+            from tinynet import TinyNet
+            import forecast
+            self.hnet = TinyNet(getattr(C, "HIST_MODEL_FILE", "model_hist.json"))
+            self.hist = forecast.History(self.hnet.window_min or 120,
+                                         move_m=getattr(C, "MOVE_RESTART_M", None),
+                                         move_min=getattr(C, "MOVE_RESTART_MIN", 2))
+            self.hist_moved = None
+            out("# History model: loaded - needs %d min of standing still before its first estimate"
+                % self.hist.window)
+        except OSError:                                 # optional, but say so: easy to forget
+            self.hnet = self.hist = None
+            out("# History model: no %s on the board - the 2-hour estimate is off (copy it from results/)"
+                % getattr(C, "HIST_MODEL_FILE", "model_hist.json"))
+        except Exception as e:
+            out("# History model: could not load it (%s)" % e)
+            self.hnet = self.hist = None
 
         if C.SAVE_TO_BOARD:
             self.store = storage.Store(out, C.SAVE_EVERY_S, C.MIN_FREE_KB)
@@ -338,6 +359,42 @@ class Logger:
             storage.save_state({"session": self.session,
                                 "ref_g": [round(v, 4) for v in self.ref_g] if self.ref_g else None})
 
+    def history_step(self, p, in_view, snr_mean, strong):
+        """Feeds the history model with the same rows tools/train.py used (one every 10 s,
+        with a fix). At each new minute it estimates the error of the minute just finished."""
+        if self.hist is None or p.fix_q is None or p.fix_q < 1 or p.lat is None:
+            return
+        sec = p.utc[4:6]
+        if not sec.isdigit() or int(sec) % 10 != 0:
+            return
+        unix = gps.unix_seconds(p.best_date(), p.utc)
+        if unix is None:
+            return
+        st = {"hdop": p.hdop, "snr_mean": snr_mean, "n_strong": strong, "sats_view": in_view}
+        st.update(gps.time_features(unix))
+        try:
+            f = self.hist.add(unix, p.lat, p.lon, st)
+            if f is not None:
+                self.hpred = self.hnet.predict(f)
+                self.hpred_min = self.hist.last[0]
+            if self.hist.moved is not None and self.hist.moved != self.hist_moved:
+                self.hist_moved = self.hist.moved               # a substantial move: start over
+                self.hpred = None
+                out("# History model: the board moved about %.0f m -> the %d-minute count starts again"
+                    % (self.hist.moved[1], self.hist.window))
+        except Exception:
+            self.hpred = None
+
+    def history_line(self):
+        h = self.hist
+        if h is None:
+            return None
+        w = h.window
+        label = ("%dh" % (w // 60)) if w % 60 == 0 else ("%dm" % w)
+        if self.hpred is not None and h.cur_min is not None and h.cur_min - self.hpred_min <= 2:
+            return "%s avg ~%.1fm" % (label, self.hpred)
+        return "%s avg %d/%d min" % (label, h.count(), h.need)
+
     # -------------------------------------------------------------- screen
     def screen_lines(self, now):
         s = self.snap
@@ -373,6 +430,9 @@ class Logger:
         else:
             l5 = "saved %d" % (st.saved + len(st.buf))
             l6 = "free %.1fd" % st.days_left()
+        hl = self.history_line()
+        if hl is not None:
+            l6 = hl
         up = now // 60000
         l7 = "up %dh%02dm" % (up // 60, up % 60)
         utc = self.p_last_utc
@@ -400,6 +460,7 @@ class Logger:
                 pred = self.net.predict(feats)
             except Exception:
                 pred = None
+        self.history_step(p, in_view, snr_mean, strong)
 
         if p.fix_q is not None and p.fix_q >= 1 and (self.last_fix_q is None or self.last_fix_q < 1):
             out("# GPS fix acquired with %s satellites - logging positions now" % i_(p.sats_used))
@@ -430,6 +491,11 @@ class Logger:
                     % (self.store.saved, self.store.days_left(), " - FULL" if self.store.full else ""))
             if pred is not None:
                 out("# Network: predicted GPS error right now %.1f m" % pred)
+            hl = self.history_line()
+            if hl is not None:
+                out("# History model: " + (("estimated error of the last minute %.1f m" % self.hpred)
+                                            if "~" in hl else ("collecting: %d of %d minutes"
+                                                               % (self.hist.count(), self.hist.need))))
 
         if self.store is not None and not self.boot_logged and p.utc_iso():
             self.boot_logged = True                     # one line per start-up, with the GPS time

@@ -75,7 +75,7 @@ def load(files):
     df = df[df["t"].notna()].sort_values(["t", "file"])
     # the same second can be in two files (laptop log + board copy): keep it once
     df = df[~(df["has_gps_time"] & df["t"].duplicated())]
-    # columns that only older files have (motion sensor, resting position): fill if missing
+    # columns that only older files have: fill if missing
     if "moved" not in df:
         df["moved"] = np.nan
     if "session" not in df:

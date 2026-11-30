@@ -26,13 +26,13 @@ Strongest cycles in the error (hours): 3.95, 14.23, 1.15
 
 The error pattern one day later matches best at a shift of -4.07 min (correlation 0.232, vs 0.105 at exactly 24 h). GPS satellites repeat every sidereal day, -3.93 min from 24 h.
 
-## Forecasting the error ahead (ARIMA)
+## History network (board standing still for 120 min)
 
-Model: ARIMA(3,0,0) on 1-minute averages of the east and north error.
+Extra inputs: where the GPS puts the board this minute and in the last 3 minutes, compared with the board's own 120-minute average position. Target: the error of each minute's average position. 853 test minutes.
 
-| Mean forecast error (m) | 1 min | 5 min | 15 min | 30 min |
-|---|---|---|---|---|
-| ARIMA(3,0,0) | 1.53 | 2.11 | 2.24 | 2.27 |
-| Persistence (last minute) | 1.68 | 2.59 | 2.74 | 2.97 |
-| No correction (offset 0) | 2.26 | 2.26 | 2.26 | 2.27 |
-| Same time yesterday (sidereal) | 2.94 | 2.93 | 2.94 | 2.92 |
+| Predictor (test minutes) | MAE (m) | RMSE (m) | R2 |
+|---|---|---|---|
+| Always the training average | 1.06 | 1.43 | -0.00 |
+| Distance from the 120-min average | 0.73 | 0.85 | 0.65 |
+| History network (float) | 0.71 | 0.87 | 0.63 |
+| History network (int8, on the board) | 0.71 | 0.87 | 0.63 |

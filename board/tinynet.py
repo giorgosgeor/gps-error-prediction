@@ -13,6 +13,7 @@ class TinyNet:
         with open(path) as f:
             m = json.load(f)
         self.features = m["features"]
+        self.window_min = m.get("window_min")          # only in model_hist.json
         self.mean = array("f", m["x_mean"])
         self.std = array("f", m["x_std"])
         self.y_mean = float(m["y_mean"])

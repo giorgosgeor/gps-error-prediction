@@ -23,7 +23,8 @@ What it does
   3. FFT - finds repeating cycles in the error (expect about one day).
   4. Day-to-day shift - checks the error pattern repeats about 4 minutes
            earlier each day, as the GPS satellites' orbits do.
-  5. ARIMA - forecasts the error 1-30 minutes ahead, against baselines.
+  5. History network - for a board that stands still: also gives the network the
+           board's own 2-hour average position. Exported as model_hist.json.
 """
 import argparse
 import datetime as dt
@@ -166,34 +167,6 @@ def fit_linear(X, y, ridge=1e-3):
     return lambda Z: np.hstack([Z, np.ones((len(Z), 1))]) @ coef
 
 
-# ----------------------------------------------------------------- ARIMA
-
-def arima_fit(y, p, d):
-    """ARIMA(p, d, 0) fitted by least squares. Returns coefficients (phi..., const)."""
-    z = np.diff(y) if d == 1 else y
-    rows = [z[p - k - 1:len(z) - k - 1] for k in range(p)]          # lags 1..p
-    X = np.column_stack(rows + [np.ones(len(z) - p)])
-    tgt = z[p:]
-    ok = np.isfinite(X).all(1) & np.isfinite(tgt)
-    if ok.sum() < 10 * (p + 1):
-        return None
-    coef, *_ = np.linalg.lstsq(X[ok], tgt[ok], rcond=None)
-    return coef
-
-
-def arima_forecast(y, coef, p, d, origins, h):
-    """Forecast y[o + h] from history up to y[o], for every origin o (vectorised)."""
-    phi, c = coef[:p], coef[p]
-    z = np.diff(y, prepend=np.nan) if d == 1 else y                 # z[i] = y[i] - y[i-1]
-    win = np.column_stack([z[origins - k] for k in range(p)])       # z[o], z[o-1], ...
-    level = y[origins].copy()
-    for _ in range(h):
-        nxt = win @ phi + c
-        win = np.column_stack([nxt, win[:, :-1]]) if p > 1 else nxt[:, None]
-        level = level + nxt if d == 1 else nxt
-    return level
-
-
 # ------------------------------------------------------------------- main
 
 def main():
@@ -203,6 +176,8 @@ def main():
     ap.add_argument("--hidden", default="16,8", help="hidden layer sizes, e.g. 16,8")
     ap.add_argument("--epochs", type=int, default=60)
     ap.add_argument("--no-show", action="store_true", help="don't open the figure window")
+    ap.add_argument("--hist-window", type=int, default=120,
+                    help="minutes of standing still the history network averages over")
     args = ap.parse_args()
 
     files = []
@@ -385,57 +360,13 @@ def main():
     else:
         print("  Skipped: needs at least 40 hours (two days) of data.")
 
-    # ------------------------------------------------------------ 5. ARIMA
-    print("\n== ARIMA: forecast the error 1-30 minutes ahead (1-minute averages) ==")
-    arima_res = None
-    if hours >= 12:
-        E, N = minute["east_m"].to_numpy(), minute["north_m"].to_numpy()
-        tr_end_i = int(np.searchsorted(full, train_end))
-        val_start = int(tr_end_i * 0.8)
-        best_cfg, best_score = None, np.inf
-        for d in (0, 1):
-            for p in range(1, 7):
-                ce, cn = arima_fit(E[:val_start], p, d), arima_fit(N[:val_start], p, d)
-                if ce is None or cn is None:
-                    continue
-                o = np.arange(max(val_start, p + 2), tr_end_i - 5)
-                fe, fn = arima_forecast(E, ce, p, d, o, 5), arima_forecast(N, cn, p, d, o, 5)
-                err = np.hypot(fe - E[o + 5], fn - N[o + 5])
-                score = np.nanmean(err)
-                if score < best_score:
-                    best_cfg, best_score = (p, d), score
-        p, d = best_cfg
-        ce, cn = arima_fit(E[:tr_end_i], p, d), arima_fit(N[:tr_end_i], p, d)
-        print(f"  Chosen model: ARIMA({p},{d},0) for east and north (picked on a validation slice)")
-        horizons = [1, 5, 15, 30]
-        sid_lag = int(round(SIDEREAL_DAY_S / 60))
-        table = {}
-        for h in horizons:
-            o = np.arange(max(tr_end_i, p + 2), len(E) - h)
-            act_e, act_n = E[o + h], N[o + h]
-            preds = {
-                f"ARIMA({p},{d},0)": (arima_forecast(E, ce, p, d, o, h), arima_forecast(N, cn, p, d, o, h)),
-                "Persistence (last minute)": (E[o], N[o]),
-                "No correction (offset 0)": (np.zeros(len(o)), np.zeros(len(o))),
-            }
-            if (o + h - sid_lag).min() >= 0:
-                preds["Same time yesterday (sidereal)"] = (E[o + h - sid_lag], N[o + h - sid_lag])
-            errs = {k: np.hypot(v[0] - act_e, v[1] - act_n) for k, v in preds.items()}
-            ok = np.all([np.isfinite(v) for v in errs.values()], axis=0)
-            table[h] = {k: float(v[ok].mean()) for k, v in errs.items()}
-        names = list(table[horizons[0]].keys())
-        print(f"\n  {'Mean forecast error (test)':<32}" + "".join(f"{h:>6} min" for h in horizons))
-        for k in names:
-            print(f"  {k:<32}" + "".join(f"{table[h].get(k, float('nan')):>8.2f}m" for h in horizons))
-        arima_res = {"horizons": horizons, "table": table}
-        metrics["arima"] = {"order": [p, d, 0], "horizons_min": horizons,
-                            "mean_error_m": {k: [round(table[h][k], 3) for h in horizons] for k in names}}
-    else:
-        print("  Skipped: needs at least 12 hours of data.")
+    # ------------------------------------------------------------ 5. history network
+    print(f"\n== History network: the board's own {args.hist_window}-minute average position as extra input ==")
+    hist_res = history_network(e, train_end, hidden, args, metrics)
 
     # ------------------------------------------------------------ figure
     fig_path = os.path.join(args.out, "results.png")
-    make_figure(e, te_idx, p_int8, results, fft_res, shift_res, arima_res, metrics, fig_path, not args.no_show)
+    make_figure(e, te_idx, p_int8, results, fft_res, shift_res, hist_res, metrics, fig_path, not args.no_show)
 
     with open(os.path.join(args.out, "metrics.json"), "w") as f:
         json.dump(metrics, f, indent=2, default=float)
@@ -443,9 +374,115 @@ def main():
     print(f"\nSaved {fig_path}, summary.md and metrics.json in {args.out}/  ({time.time() - t_start:.0f} s)")
 
 
+# ------------------------------------------------------------------ history network
+
+HIST_STATS = ["hdop", "snr_mean", "n_strong", "sats_view", "hour_sin", "hour_cos", "sid_sin", "sid_cos"]
+
+
+def history_features(e, window):
+    """Minute features made by the board's own board/forecast.py, so the laptop and the
+    board compute exactly the same numbers."""
+    board_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "board")
+    if board_dir not in sys.path:
+        sys.path.insert(0, board_dir)
+    import forecast
+    h = forecast.History(window)
+    rows, mins = [], []
+    for r in e[["t", "lat", "lon"] + HIST_STATS].itertuples(index=False):
+        st = {c: (None if pd.isna(getattr(r, c)) else float(getattr(r, c))) for c in HIST_STATS}
+        f = h.add(int(r.t.timestamp()), int(round(r.lat * 1e7)), int(round(r.lon * 1e7)), st)
+        if f is not None:
+            rows.append(f)
+            mins.append(h.last[0])
+    return pd.DataFrame(rows, index=pd.to_datetime(np.array(mins, dtype="int64") * 60, unit="s", utc=True))
+
+
+def history_network(e, train_end, hidden, args, metrics):
+    """A second network for a board that stands still: besides the GPS's live numbers it
+    gets where the GPS puts the board now (and in the last 3 minutes) compared with the
+    board's own average over the last --hist-window minutes. Target: the error of this
+    minute's average position against the true position (the long-run training average)."""
+    F = history_features(e, args.hist_window)
+    if len(F) < 200:
+        print("  Skipped: needs more data (the window must fill first).")
+        return None
+    truth = e.set_index("t")[["east_m", "north_m"]].resample("1min").mean()
+    F["target"] = np.hypot(truth["east_m"], truth["north_m"]).reindex(F.index)
+    F = F.dropna()
+    feats = [c for c in F.columns if c != "target"]
+    tr, te = F[F.index < train_end], F[F.index >= train_end]
+    v0 = tr.index[int(len(tr) * 7 / 8)]
+    trn, val = tr[tr.index < v0], tr[tr.index >= v0]
+    mu, sd = trn[feats].mean(), trn[feats].std().replace(0, 1)
+
+    def Z(d):                                   # same +-3 SD limit as board/tinynet.py
+        return ((d[feats] - mu) / sd).clip(-3, 3).to_numpy()
+
+    ym, ys = float(trn["target"].mean()), float(trn["target"].std())
+    net = TinyMLP([len(feats)] + hidden + [1], seed=0)
+    net.fit(Z(trn), ((trn["target"] - ym) / ys).to_numpy(), Z(val), ((val["target"] - ym) / ys).to_numpy(),
+            log=lambda *a: None)
+    y = te["target"].to_numpy()
+    q = net.quantized()
+    Wq = [w.astype(float) * s for w, s in q]
+    p_float = np.maximum(net.forward(Z(te))[0] * ys + ym, 0)
+    p_int8 = np.maximum(net.forward(Z(te), W=Wq)[0] * ys + ym, 0)
+    res = {"Always the training average": regression_metrics(y, np.full_like(y, ym)),
+           f"Distance from the {args.hist_window}-min average": regression_metrics(y, te["cur_d"].to_numpy()),
+           "History network (float)": regression_metrics(y, p_float),
+           "History network (int8, on the board)": regression_metrics(y, p_int8)}
+    print(f"  Minutes: {len(trn):,} train, {len(val):,} validation, {len(te):,} test "
+          f"(the first {args.hist_window} min only fill the window)")
+    print(f"\n  {'Predictor (test minutes)':<40}{'MAE':>8}{'RMSE':>8}{'R2':>8}")
+    for k, r in res.items():
+        print(f"  {k:<40}{r['MAE_m']:>7.2f}m{r['RMSE_m']:>7.2f}m{r['R2']:>8.2f}")
+    model = {"version": 1, "created_utc": dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds"),
+             "target": "error of this minute's average position (m)", "window_min": args.hist_window,
+             "features": feats,
+             "x_mean": [round(float(mu[c]), 6) for c in feats], "x_std": [round(float(sd[c]), 6) for c in feats],
+             "y_mean": round(ym, 6), "y_std": round(ys, 6),
+             "layers": [{"w": w.T.astype(int).tolist(), "scale": s, "b": [round(float(v), 6) for v in b],
+                         "act": "relu" if i < len(q) - 1 else "linear"}
+                        for i, ((w, s), b) in enumerate(zip(q, net.b))],
+             "test_MAE_m": round(res["History network (int8, on the board)"]["MAE_m"], 3)}
+    path = os.path.join(args.out, "model_hist.json")
+    with open(path, "w") as f:
+        json.dump(model, f, separators=(",", ":"))
+    print(f"  Saved {path} ({os.path.getsize(path) / 1024:.1f} KB) -> copy it onto the board as model_hist.json")
+    metrics["history"] = {"window_min": args.hist_window, "inputs": feats,
+                          "minutes": {"train": len(trn), "validation": len(val), "test": len(te)},
+                          "test": res}
+    # figure: predicted vs actual, and over time
+    import matplotlib
+    if args.no_show:
+        matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+    fig, ax = plt.subplots(1, 2, figsize=(12, 4.6), dpi=130, gridspec_kw={"width_ratios": [1, 1.6]})
+    lim = float(max(np.percentile(y, 99.5), np.percentile(p_int8, 99.5)) * 1.05)
+    ax[0].scatter(y, p_int8, s=7, alpha=0.4, color=BLUE, linewidths=0)
+    ax[0].plot([0, lim], [0, lim], color=ORANGE, lw=1.2, ls="--")
+    ax[0].set_xlim(0, lim)
+    ax[0].set_ylim(0, lim)
+    ax[0].set_xlabel("actual error of the minute (m)")
+    ax[0].set_ylabel("predicted (m)")
+    r2 = res["History network (int8, on the board)"]["R2"]
+    ax[0].set_title(f"Predicted vs actual (test, R\u00b2 {r2:.2f})", fontsize=11, loc="left")
+    ax[1].plot(te.index, y, color=BLUE_LIGHT, lw=1, label="actual")
+    ax[1].plot(te.index, p_int8, color=BLUE, lw=1.4, label="history network")
+    ax[1].set_ylabel("error (m)")
+    ax[1].set_title("Over the test period, per minute", fontsize=11, loc="left")
+    ax[1].legend(frameon=False, loc="upper right")
+    for a in ax:
+        style_axes(a)
+    fig.tight_layout()
+    fig.savefig(os.path.join(args.out, "history.png"))
+    plt.close(fig)
+    return y, p_int8, res["History network (int8, on the board)"]["R2"], args.hist_window
+
+
 # ------------------------------------------------------------------ outputs
 
-def make_figure(e, te_idx, pred, results, fft_res, shift_res, arima_res, metrics, path, show):
+def make_figure(e, te_idx, pred, results, fft_res, shift_res, hist_res, metrics, path, show):
     import matplotlib
     if not show:
         matplotlib.use("Agg")
@@ -549,26 +586,21 @@ def make_figure(e, te_idx, pred, results, fft_res, shift_res, arima_res, metrics
                 transform=ax.transAxes)
         ax.set_axis_off()
 
-    # (f) ARIMA vs baselines
+    # (f) history network: predicted vs actual (board standing still)
     ax = axs[2, 1]
-    if arima_res:
-        hz = arima_res["horizons"]
-        names = list(arima_res["table"][hz[0]].keys())
-        palette = [BLUE, ORANGE, AQUA, YELLOW]
-        for k, c in zip(names, palette):
-            vals = [arima_res["table"][h].get(k, np.nan) for h in hz]
-            ax.plot(hz, vals, color=c, linewidth=2, marker="o", markersize=7, markeredgecolor=SURFACE,
-                    markeredgewidth=1.5, label=k)
-        ax.set_xticks(hz)
-        ax.set_xlabel("minutes ahead")
-        ax.set_ylabel("mean forecast error (m)")
-        ax.set_ylim(bottom=0)
-        ax.set_title("ARIMA forecast vs baselines", fontsize=11, loc="left")
-        leg = ax.legend(loc="lower right", fontsize=8.5, frameon=True, facecolor=SURFACE, edgecolor=SPINE)
-        for t in leg.get_texts():
-            t.set_color(INK_2)
+    if hist_res:
+        y, p, r2, w = hist_res
+        lim = float(max(np.percentile(y, 99.5), np.percentile(p, 99.5)) * 1.05)
+        ax.scatter(y, p, s=7, alpha=0.4, color=BLUE, linewidths=0)
+        ax.plot([0, lim], [0, lim], color=ORANGE, linewidth=1.2, linestyle="--", label="perfect prediction")
+        ax.set_xlim(0, lim)
+        ax.set_ylim(0, lim)
+        ax.set_xlabel("actual error of the minute (m)")
+        ax.set_ylabel("predicted (m)")
+        ax.set_title(f"History network ({w // 60} h average as input): R\u00b2 {r2:.2f}", fontsize=11, loc="left")
+        legend_top(ax)
     else:
-        ax.text(0.5, 0.5, "ARIMA needs 12+ hours of data", ha="center", va="center", color=INK_2,
+        ax.text(0.5, 0.5, "History network needs more data", ha="center", va="center", color=INK_2,
                 transform=ax.transAxes)
         ax.set_axis_off()
 
@@ -608,15 +640,16 @@ def write_summary(path, m):
               f"The error pattern one day later matches best at a shift of {s['best_shift_min']:+.2f} min "
               f"(correlation {s['corr_at_best']}, vs {s['corr_at_24h']} at exactly 24 h). "
               f"GPS satellites repeat every sidereal day, {s['sidereal_expected_min']:+.2f} min from 24 h."]
-    if "arima" in m:
-        a = m["arima"]
-        p, dd, q = a["order"]
-        L += ["", "## Forecasting the error ahead (ARIMA)", "",
-              f"Model: ARIMA({p},{dd},{q}) on 1-minute averages of the east and north error.", "",
-              "| Mean forecast error (m) | " + " | ".join(f"{h} min" for h in a["horizons_min"]) + " |",
-              "|---|" + "---|" * len(a["horizons_min"])]
-        for k, v in a["mean_error_m"].items():
-            L.append(f"| {k} | " + " | ".join(f"{x:.2f}" for x in v) + " |")
+    if "history" in m:
+        h = m["history"]
+        L += ["", f"## History network (board standing still for {h['window_min']} min)", "",
+              f"Extra inputs: where the GPS puts the board this minute and in the last 3 minutes, "
+              f"compared with the board's own {h['window_min']}-minute average position. "
+              f"Target: the error of each minute's average position. "
+              f"{h['minutes']['test']:,} test minutes.", "",
+              "| Predictor (test minutes) | MAE (m) | RMSE (m) | R2 |", "|---|---|---|---|"]
+        for k, r in h["test"].items():
+            L.append(f"| {k} | {r['MAE_m']:.2f} | {r['RMSE_m']:.2f} | {r['R2']:.2f} |")
     with open(path, "w") as f:
         f.write("\n".join(L) + "\n")
 

@@ -26,7 +26,7 @@
       "sid_sin",
       "sid_cos"
     ],
-    "board_network": "all inputs",
+    "board_network": "with all inputs",
     "layers": [
       13,
       16,
@@ -78,43 +78,56 @@
     "corr_at_24h": 0.105,
     "sidereal_expected_min": -3.93
   },
-  "arima": {
-    "order": [
-      3,
-      0,
-      0
+  "history": {
+    "window_min": 120,
+    "inputs": [
+      "cur_e",
+      "cur_n",
+      "cur_d",
+      "e1",
+      "n1",
+      "d1",
+      "e2",
+      "n2",
+      "d2",
+      "e3",
+      "n3",
+      "d3",
+      "hdop",
+      "snr_mean",
+      "n_strong",
+      "sats_view",
+      "hour_sin",
+      "hour_cos",
+      "sid_sin",
+      "sid_cos"
     ],
-    "horizons_min": [
-      1,
-      5,
-      15,
-      30
-    ],
-    "mean_error_m": {
-      "ARIMA(3,0,0)": [
-        1.526,
-        2.112,
-        2.243,
-        2.269
-      ],
-      "Persistence (last minute)": [
-        1.679,
-        2.59,
-        2.744,
-        2.971
-      ],
-      "No correction (offset 0)": [
-        2.263,
-        2.264,
-        2.264,
-        2.27
-      ],
-      "Same time yesterday (sidereal)": [
-        2.937,
-        2.934,
-        2.937,
-        2.924
-      ]
+    "minutes": {
+      "train": 2903,
+      "validation": 415,
+      "test": 853
+    },
+    "test": {
+      "Always the training average": {
+        "MAE_m": 1.0648969048836614,
+        "RMSE_m": 1.4330985574391166,
+        "R2": -0.004945189738586597
+      },
+      "Distance from the 120-min average": {
+        "MAE_m": 0.7277070093302471,
+        "RMSE_m": 0.8476665073985136,
+        "R2": 0.6484069305212671
+      },
+      "History network (float)": {
+        "MAE_m": 0.7118660654059725,
+        "RMSE_m": 0.8706567350259911,
+        "R2": 0.629076639439544
+      },
+      "History network (int8, on the board)": {
+        "MAE_m": 0.7100126008316197,
+        "RMSE_m": 0.8685506233277062,
+        "R2": 0.6308689902751313
+      }
     }
   }
 }

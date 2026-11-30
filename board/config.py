@@ -23,7 +23,7 @@ PMU_SDA_PIN = 42
 PMU_SCL_PIN = 41
 
 # Motion sensor (QMI8658) on SPI. The SD card slot shares this bus.
-# Switched off: on this board it never answered correctly, and the project doesn't need it.
+# Switched off: the project doesn't use it.
 IMU_ENABLE = False
 IMU_SPI_ID = 1
 IMU_SCK_PIN = 36
@@ -46,6 +46,16 @@ NEW_SESSION_DEG = 1.0  # settled this far from before = new position
 
 # The trained network (made by tools/train.py). Without it the board just logs.
 MODEL_FILE = "model.json"
+# The history network (also made by tools/train.py): once the board has stood still for
+# its window (2 hours), it also uses the board's own average position. Optional.
+HIST_MODEL_FILE = "model_hist.json"
+# The 2-hour count starts again by itself only after a substantial move that the GPS
+# confirms: each minute's position at least MOVE_RESTART_M metres from the board's average,
+# MOVE_RESTART_MIN minutes in a row. In 3 days at the window no minute came within 3 m of
+# 15 m from wander alone. Bumps and small nudges never restart it.
+# None = never restart.
+MOVE_RESTART_M = 15.0
+MOVE_RESTART_MIN = 2
 
 # Saving on the board itself, so it can run from a phone charger without the laptop.
 # Files: data/gps_YYYYMMDD.csv (one per day, UTC). Copy them to the laptop with Thonny.
